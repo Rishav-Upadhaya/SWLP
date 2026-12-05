@@ -31,8 +31,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      # Use the reproducibility lock (requirements.txt) instead of resolving
+      # the newest releases: CI must test the versions the results were
+      # measured with, not whatever shipped this week.
       - name: Install package
-        run: pip install -e ".[dev,codec,apple]"
+        run: |
+          pip install -r requirements.txt
+          pip install "zipnn>=0.5.4" "mlx>=0.31" "mlx-lm>=0.31"
 
       - name: Lint
         run: ruff check src tests scripts
