@@ -157,3 +157,8 @@ def rollback_hybrid_cache(
             use_qk_l2norm_in_kernel=True,
         )
         layer.recurrent_states[0].copy_(state)
+        # Newer transformers track the sequence length on the linear layer too
+        # (DynamicCache.get_seq_length() reads it, so rope positions follow it).
+        length = getattr(layer, "cumulative_length_linear", None)
+        if isinstance(length, torch.Tensor):
+            length.sub_(remove)

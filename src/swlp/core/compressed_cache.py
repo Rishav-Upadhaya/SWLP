@@ -58,15 +58,18 @@ class CompressedDynamicLayer(DynamicLayer):
         self._cold_seq_len = min(seq_len, w) if w > 0 else seq_len
         self._kv_manager.set(self._layer_idx, (self.keys, self.values))
         self._kv_manager.maybe_evict(self._layer_idx)
-        self.keys = torch.tensor([], dtype=self.dtype, device=self.device)
-        self.values = torch.tensor([], dtype=self.dtype, device=self.device)
+        # Derive dtype/device from the stored tensors: newer transformers
+        # releases no longer expose them as layer attributes.
+        dtype, device = self.keys.dtype, self.keys.device
+        self.keys = torch.tensor([], dtype=dtype, device=device)
+        self.values = torch.tensor([], dtype=dtype, device=device)
         self._cold = True
 
     def decompress(self) -> None:
         """Restore this layer's KV from the manager (decompress + move to device)."""
         if not self._cold:
             return
-        restored = self._kv_manager.get(self._layer_idx, self.device)
+        restored = self._kv_manager.get(self._layer_idx, self.keys.device)
         if restored is not None:
             self.keys, self.values = restored
         self._cold = False
@@ -94,20 +97,26 @@ class CompressedDynamicCache(DynamicCache):
     def __init__(self, config, kv_manager: KVCacheManager) -> None:
         super().__init__(config=config)
         self._kv_manager = kv_manager
-        # Replace the config-derived layers with compression-aware variants.
-        # Sliding-window cropping is intentionally not modelled — exact for any
-        # context shorter than the model's sliding window.
+        # Replace ONLY standard full-attention DynamicLayer entries with
+        # compression-aware variants; preserve LinearAttentionLayer (hybrid
+        # DeltaNet/ShortConv states) and DynamicSlidingWindowLayer (bounded SWA).
         self.layers = [
-            CompressedDynamicLayer(idx, kv_manager) for idx in range(len(self.layers))
+            CompressedDynamicLayer(idx, kv_manager)
+            if type(layer) is DynamicLayer
+            else layer
+            for idx, layer in enumerate(self.layers)
         ]
 
     def compress_layer(self, layer_idx: int) -> None:
         if 0 <= layer_idx < len(self.layers):
-            self.layers[layer_idx].compress()
+            layer = self.layers[layer_idx]
+            if isinstance(layer, CompressedDynamicLayer):
+                layer.compress()
 
     def compress_all(self) -> None:
         for layer in self.layers:
-            layer.compress()
+            if isinstance(layer, CompressedDynamicLayer):
+                layer.compress()
 
     @property
     def kv_manager(self) -> KVCacheManager:
