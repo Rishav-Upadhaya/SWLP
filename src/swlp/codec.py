@@ -37,9 +37,12 @@ violating the inter-package import rules.
 
 zipnn 0.5.4 constraint: the byte-grouping hint is always ``float16``. The
 grouping is identical for any 2-byte dtype, and the ``bfloat16`` hint was
-measured to produce non-bit-exact roundtrips on real shard data. Safety does
-not rest on the hint: :func:`compress_bytes` verifies the roundtrip with a
-fresh decoder before returning, and decoding a verified blob is deterministic.
+measured to produce non-bit-exact roundtrips on real shard data. Odd-length
+payloads are padded to the 2-byte grouping boundary before compression (the
+header keeps the true length) because zipnn's roundtrip on an unpaired final
+byte is not deterministic. Safety does not rest on the hint:
+:func:`compress_bytes` verifies the roundtrip with a fresh decoder before
+returning, and decoding a verified blob is deterministic.
 """
 from __future__ import annotations
 
@@ -123,7 +126,10 @@ def compress_bytes(data: bytes | memoryview, verify: bool = True) -> bytes:
     if not raw:
         raise CodecError("refusing to compress an empty payload")
     digest = hashlib.sha256(raw).digest()
-    blob = _zipnn().compress(raw)
+    # zipnn groups bytes in 2-byte units; an odd trailing byte roundtrips
+    # non-deterministically, so pad it and keep the true length in the header.
+    padded = raw + b"\x00" if len(raw) & 1 else raw
+    blob = _zipnn().compress(padded)
     out = _HEADER.pack(MAGIC, len(raw), digest, zlib.crc32(blob)) + blob
     if verify:
         restored = decompress_bytes(out)
@@ -153,6 +159,11 @@ def decompress_bytes(
         out = _zipnn().decompress(payload)
     except Exception as exc:  # zipnn/zstd raise library-specific errors on corrupt data
         raise CodecError(f"swz payload decode failed: {exc}") from exc
+    # Odd-length payloads were padded at compress time; legacy blobs may still
+    # hold the unpadded length, so accept both and truncate the padding.
+    padded_size = raw_size + (raw_size & 1)
+    if padded_size != raw_size and len(out) == padded_size:
+        out = out[:raw_size]
     if len(out) != raw_size:
         raise CodecError(f"swz payload decoded to {len(out)} bytes, header says {raw_size}")
     if check_sha and hashlib.sha256(out).digest() != digest:

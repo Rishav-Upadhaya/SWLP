@@ -2,9 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   pull_request:
-    branches: [main]
+    branches: [main, staging]
+
+# A newer push to the same branch/PR cancels the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -31,3 +39,20 @@ jobs:
 
       - name: Test
         run: pytest --tb=short --cov=swlp --cov-report=term-missing --cov-fail-under=65
+
+  # Single aggregate check to require in branch protection: it passes only if
+  # every matrix leg passed. Require this one name instead of test (3.11..3.13).
+  ci-success:
+    name: ci-success
+    needs: [test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every test leg succeeded
+        run: |
+          echo "test matrix result: ${{ needs.test.result }}"
+          if [ "${{ needs.test.result }}" != "success" ]; then
+            echo "CI failed - this PR must not be merged."
+            exit 1
+          fi
+          echo "All CI legs passed."
