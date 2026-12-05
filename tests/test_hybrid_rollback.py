@@ -61,7 +61,15 @@ def test_rollback_matches_token_by_token_decode(keep: int) -> None:
             _step(model, cache, FED)
         assert len(record.conv_inputs) == len(record.delta_calls) == 3
         rollback_hybrid_cache(cache, record, keep=keep, fed=len(FED))
-        assert cache.get_seq_length() == len(PROMPT) + keep
+        # Assert on the attention KV itself: DynamicCache.get_seq_length() has
+        # changed meaning across transformers releases (it can report a linear
+        # layer's tensor instead of the cropped attention length).
+        kv_len = max(
+            int(layer.get_seq_length())
+            for layer in cache.layers
+            if getattr(layer, "keys", None) is not None
+        )
+        assert kv_len == len(PROMPT) + keep
         got = [_step(model, cache, [tok])[-1] for tok in TAIL]
     for g, r in zip(got, ref, strict=True):
         assert torch.allclose(g, r, atol=1e-4), (g - r).abs().max()
